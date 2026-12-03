@@ -1,3 +1,4 @@
+
 const mongoose = require('mongoose');
 
 const heroSlideSchema = new mongoose.Schema(
@@ -5,6 +6,17 @@ const heroSlideSchema = new mongoose.Schema(
     title: String,
     subtitle: String,
     image: String,
+    mediaType: {
+      type: String,
+      enum: ['image', 'video'],
+      default: 'image',
+    },
+    videoUrl: String,
+    posterImage: String,
+    order: {
+      type: Number,
+      default: 0,
+    },
     cta: String,
     link: String,
     color: String,
@@ -41,7 +53,7 @@ const deliveryRouteGroupSchema = new mongoose.Schema(
 
 const siteConfigSchema = new mongoose.Schema(
   {
-    taxRate: { type: Number, default: 0.16 }, // 16% VAT by default
+    taxRate: { type: Number, default: 0.16 },
     promoBarText: { type: String, default: '' },
     promoBarLink: { type: String },
     heroSlides: [heroSlideSchema],
@@ -66,4 +78,3 @@ siteConfigSchema.statics.getSingleton = async function () {
 const SiteConfig = mongoose.model('SiteConfig', siteConfigSchema);
 
 module.exports = SiteConfig;
-

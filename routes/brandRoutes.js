@@ -1,18 +1,36 @@
 const express = require('express');
 const Brand = require('../models/Brand');
+const Product = require('../models/Product');
 const { protect, admin } = require('../middleware/authMiddleware');
 const router = express.Router();
-
 // Get all brands
 router.get('/', async (req, res) => {
   try {
-    const brands = await Brand.find();
-    res.json(brands);
+    const brands = await Brand.find().sort({ name: 1 });
+
+    if (req.query.inStock !== 'true') {
+      return res.json(brands);
+    }
+
+    const inStockBrandNames = await Product.distinct('brand', {
+      isActive: true,
+      deletedAt: null,
+      brand: { $nin: [null, ''] },
+      $or: [
+        { stock: { $gt: 0 } },
+        { variants: { $elemMatch: { stock: { $gt: 0 } } } },
+      ],
+    });
+
+    const allowed = new Set(
+      inStockBrandNames.map((name) => String(name).trim().toLowerCase())
+    );
+
+    res.json(brands.filter((b) => allowed.has(String(b.name).trim().toLowerCase())));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
-
 // Create a new brand
 router.post('/', async (req, res) => {
   try {
