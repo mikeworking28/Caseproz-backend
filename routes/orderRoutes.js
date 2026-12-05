@@ -573,96 +573,102 @@ router.put('/:id/deliver', protect, admin, async (req, res) => {
 // @route   PUT /api/orders/:id/status
 // @access  Private/Admin
 router.put('/:id/status', protect, admin, async (req, res) => {
-  const { status, trackingNumber, carrier, note } = req.body;
+  try {
+    const { status, trackingNumber, carrier, note } = req.body;
 
-  if (!status || !VALID_STATUSES.includes(status)) {
-    return res.status(400).json({ message: 'Invalid or missing status value' });
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Order not found' });
+    }
+
+    if (!status || !VALID_STATUSES.includes(status)) {
+      return res.status(400).json({ message: 'Invalid or missing status value' });
+    }
+
+    const set = { status };
+    const update = {
+      $set: set,
+      $push: { statusHistory: { status, note: note || undefined, updatedAt: new Date() } },
+    };
+
+    if (trackingNumber !== undefined) set.trackingNumber = trackingNumber;
+    if (carrier !== undefined) set.carrier = carrier;
+
+    if (status === 'delivered') {
+      set.isDelivered = true;
+      set.deliveredAt = new Date();
+    } else {
+      // Moving an order out of "delivered" clears the delivered flag
+      set.isDelivered = false;
+      update.$unset = { deliveredAt: '' };
+    }
+
+    const updatedOrder = await Order.findByIdAndUpdate(req.params.id, update, {
+      new: true,
+      runValidators: true,
+    }).populate('user', 'name email');
+
+    if (!updatedOrder) {
+      return res.status(404).json({ message: 'Order not found' });
+    }
+
+    await logAuditEvent({
+      req,
+      actor: buildActorFromReq(req),
+      action: 'order_status_updated',
+      entityType: 'order',
+      entityId: updatedOrder._id,
+      details: {
+        orderId: String(updatedOrder._id),
+        status,
+        trackingNumber: trackingNumber || '',
+        carrier: carrier || '',
+        note: note || '',
+      },
+    });
+
+    res.json(updatedOrder);
+  } catch (error) {
+    console.error('Failed to update order status:', error);
+    res.status(500).json({ message: error.message || 'Failed to update order status' });
   }
-
-  const order = await Order.findById(req.params.id);
-
-  if (!order) {
-    return res.status(404).json({ message: 'Order not found' });
-  }
-
-  order.status = status;
-
-  if (trackingNumber !== undefined) {
-    order.trackingNumber = trackingNumber;
-  }
-
-  if (carrier !== undefined) {
-    order.carrier = carrier;
-  }
-
-  order.statusHistory = order.statusHistory || [];
-  order.statusHistory.push({
-    status,
-    note: note || undefined,
-    updatedAt: new Date(),
-  });
-
-  if (status === 'delivered') {
-    order.isDelivered = true;
-    order.deliveredAt = new Date();
-  }
-
-  const updatedOrder = await order.save();
-
-  await logAuditEvent({
-    req,
-    actor: buildActorFromReq(req),
-    action: 'order_status_updated',
-    entityType: 'order',
-    entityId: updatedOrder._id,
-    details: {
-      orderId: String(updatedOrder._id),
-      status,
-      trackingNumber: trackingNumber || '',
-      carrier: carrier || '',
-      note: note || '',
-    },
-  });
-
-  res.json(updatedOrder);
 });
-
 // @desc    Bulk update order status
 // @route   PUT /api/orders/bulk/status
 // @access  Private/Admin
 router.put('/bulk/status', protect, admin, async (req, res) => {
-  const { orderIds, status, note } = req.body;
-
-  if (!Array.isArray(orderIds) || orderIds.length === 0) {
-    return res.status(400).json({ message: 'orderIds array is required' });
-  }
-
-  if (!status || !VALID_STATUSES.includes(status)) {
-    return res.status(400).json({ message: 'Invalid or missing status value' });
-  }
-
   try {
-    const orders = await Order.find({ _id: { $in: orderIds } });
+    const { orderIds, status, note } = req.body;
 
-    const now = new Date();
-    const statusEntry = {
-      status,
-      note: note || undefined,
-      updatedAt: now,
-    };
-
-    for (const order of orders) {
-      order.status = status;
-      order.statusHistory = order.statusHistory || [];
-      order.statusHistory.push(statusEntry);
-
-      if (status === 'delivered') {
-        order.isDelivered = true;
-        order.deliveredAt = now;
-      }
+    if (!Array.isArray(orderIds) || orderIds.length === 0) {
+      return res.status(400).json({ message: 'orderIds array is required' });
     }
 
-    const updatedOrders = await Promise.all(orders.map((o) => o.save()));
+    if (!status || !VALID_STATUSES.includes(status)) {
+      return res.status(400).json({ message: 'Invalid or missing status value' });
+    }
+
+    const ids = orderIds.map(String).filter(isValidObjectId);
+    if (ids.length === 0) {
+      return res.status(400).json({ message: 'No valid order IDs provided' });
+    }
+
+    const now = new Date();
+    const set = { status };
+    const update = {
+      $set: set,
+      $push: { statusHistory: { status, note: note || undefined, updatedAt: now } },
+    };
+
+    if (status === 'delivered') {
+      set.isDelivered = true;
+      set.deliveredAt = now;
+    } else {
+      set.isDelivered = false;
+      update.$unset = { deliveredAt: '' };
+    }
+
+    const result = await Order.updateMany({ _id: { $in: ids } }, update, { runValidators: true });
+    const orders = await Order.find({ _id: { $in: ids } }).populate('user', 'name email');
 
     await logAuditEvent({
       req,
@@ -670,20 +676,17 @@ router.put('/bulk/status', protect, admin, async (req, res) => {
       action: 'orders_bulk_status_updated',
       entityType: 'order',
       details: {
-        orderIds: updatedOrders.map((o) => String(o._id)),
-        updatedCount: updatedOrders.length,
+        orderIds: ids,
+        updatedCount: result.matchedCount,
         status,
         note: note || '',
       },
     });
 
-    res.json({
-      updatedCount: updatedOrders.length,
-      orders: updatedOrders,
-    });
+    res.json({ updatedCount: result.matchedCount, orders });
   } catch (error) {
     console.error('Failed to bulk update order status:', error);
-    res.status(500).json({ message: 'Failed to bulk update order status' });
+    res.status(500).json({ message: error.message || 'Failed to bulk update order status' });
   }
 });
 
