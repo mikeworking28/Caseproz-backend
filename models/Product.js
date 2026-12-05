@@ -56,6 +56,11 @@ productSchema.index({ isActive: 1, createdAt: -1 });
 productSchema.index({ isActive: 1, isFeatured: 1, createdAt: -1 });
 productSchema.index({ isActive: 1, isFeatured: 1, heroOrder: 1, createdAt: -1 });
 productSchema.index({ isActive: 1, onSale: 1, createdAt: -1 });
+productSchema.index({ category: 1 });
+productSchema.index({ brand: 1 });
+productSchema.index({ stock: 1 });
+productSchema.index({ price: 1 });
+productSchema.index({ name: 1 });
 
 productSchema.plugin(softDeletePlugin);
 

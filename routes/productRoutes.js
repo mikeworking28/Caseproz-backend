@@ -10,7 +10,7 @@ const invalidateProductsCache = () => {
 };
 
 const LIST_SELECT_FIELDS =
-  '_id name slug price originalPrice category subCategory images stock onSale isFeatured heroOrder isActive brand categories createdAt keyFeatures';
+  '_id name slug price originalPrice category subCategory images stock lowStockThreshold sku variants onSale isFeatured heroOrder isActive brand categories createdAt keyFeatures';
 const DEFAULT_PAGE_SIZE = 12;
 const MAX_PAGE_SIZE = 60;
 
@@ -264,33 +264,27 @@ const applyVariantFallbacks = (productPayload) => {
 // @desc    Fetch products (with optional search, filters, pagination, and sorting)
 // @route   GET /api/products
 // @access  Public
+
 router.get('/', async (req, res) => {
   try {
     const keywordRegex = buildKeywordRegex(req.query.keyword);
+    const exactProductId = /^[a-f\d]{24}$/i.test(String(req.query.keyword || '').trim())
+      ? String(req.query.keyword).trim()
+      : null;
 
     const keywordFilter = keywordRegex
       ? {
           $or: [
-            {
-              name: {
-                $regex: keywordRegex,
-              },
-            },
-            {
-              description: {
-                $regex: keywordRegex,
-              },
-            },
-            {
-              category: {
-                $regex: keywordRegex,
-              },
-            },
-            {
-              subCategory: {
-                $regex: keywordRegex,
-              },
-            },
+            { name: { $regex: keywordRegex } },
+            { description: { $regex: keywordRegex } },
+            { category: { $regex: keywordRegex } },
+            { subCategory: { $regex: keywordRegex } },
+            { brand: { $regex: keywordRegex } },
+            { sku: { $regex: keywordRegex } },
+            // CHANGED: variant SKUs are searchable too
+            { 'variants.sku': { $regex: keywordRegex } },
+            // CHANGED: exact product ID match (exactProductId was computed but never used)
+            ...(exactProductId ? [{ _id: exactProductId }] : []),
           ],
         }
       : {};
@@ -310,9 +304,10 @@ router.get('/', async (req, res) => {
     const rawPage = Number(req.query.page);
     const rawPageSize = Number(req.query.pageSize);
     const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
-    const normalizedPageSize = Number.isFinite(rawPageSize) && rawPageSize > 0
-      ? Math.floor(rawPageSize)
-      : DEFAULT_PAGE_SIZE;
+    const normalizedPageSize =
+      Number.isFinite(rawPageSize) && rawPageSize > 0
+        ? Math.floor(rawPageSize)
+        : DEFAULT_PAGE_SIZE;
     const pageSize = Math.min(normalizedPageSize, MAX_PAGE_SIZE);
 
     let sortOption = { createdAt: -1 };
@@ -327,6 +322,8 @@ router.get('/', async (req, res) => {
       sortOption = { name: -1 };
     } else if (sort === 'newest') {
       sortOption = { createdAt: -1 };
+    } else if (sort === 'oldest') {
+      sortOption = { createdAt: 1 };
     } else if (sort === 'hero') {
       sortOption = { heroOrder: 1, createdAt: -1 };
     }
@@ -397,6 +394,33 @@ router.get('/', async (req, res) => {
       query = Object.keys(baseQuery).length
         ? { $and: [baseQuery, brandFilter] }
         : brandFilter;
+    }
+
+    const stockStatus = req.query.stockStatus;
+
+    if (['inStock', 'lowStock', 'outOfStock'].includes(stockStatus)) {
+      let stockFilter = {};
+
+            if (stockStatus === 'inStock') {
+        stockFilter = {
+          $expr: {
+            $gt: ['$stock', { $ifNull: ['$lowStockThreshold', 5] }],
+          },
+        };
+      } else if (stockStatus === 'outOfStock') {
+        stockFilter = { stock: { $lte: 0 } };
+      } else {
+        stockFilter = {
+          stock: { $gt: 0 },
+          $expr: {
+            $lte: ['$stock', { $ifNull: ['$lowStockThreshold', 5] }],
+          },
+        };
+      }
+
+      query = Object.keys(query).length
+        ? { $and: [query, stockFilter] }
+        : stockFilter;
     }
 
     const [count, products] = await Promise.all([
@@ -658,6 +682,57 @@ router.delete('/:id', protect, admin, async (req, res) => {
     }
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+});
+
+// GET /api/products/admin/summary
+router.get('/admin/summary', protect, admin, async (req, res) => {
+  try {
+    const threshold = { $ifNull: ['$lowStockThreshold', 5] };
+
+    const [result] = await Product.aggregate([
+      { $match: { deletedAt: null } },
+      {
+        $facet: {
+          total: [{ $count: 'n' }],
+          active: [{ $match: { isActive: { $ne: false } } }, { $count: 'n' }],
+          lowStock: [
+            {
+              $match: {
+                $expr: { $and: [{ $gt: ['$stock', 0] }, { $lte: ['$stock', threshold] }] },
+              },
+            },
+            { $count: 'n' },
+          ],
+          outOfStock: [{ $match: { stock: { $lte: 0 } } }, { $count: 'n' }],
+        },
+      },
+    ]);
+
+    const n = (key) => result?.[key]?.[0]?.n || 0;
+    res.json({
+      total: n('total'),
+      active: n('active'),
+      lowStock: n('lowStock'),
+      outOfStock: n('outOfStock'),
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message || 'Failed to load summary' });
+  }
+});
+
+// GET /api/products/admin/filter-options
+router.get('/admin/filter-options', protect, admin, async (req, res) => {
+  try {
+    const [categories, brands] = await Promise.all([
+      Product.distinct('category', { deletedAt: null }),
+      Product.distinct('brand', { deletedAt: null }),
+    ]);
+    const clean = (arr) =>
+      arr.filter((v) => typeof v === 'string' && v.trim()).sort((a, b) => a.localeCompare(b));
+    res.json({ categories: clean(categories), brands: clean(brands) });
+  } catch (error) {
+    res.status(500).json({ message: error.message || 'Failed to load filter options' });
   }
 });
 
